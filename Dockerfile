@@ -17,6 +17,10 @@ WORKDIR /app
 # yt-dlp は --pre（nightly）を追う。YouTube 側の仕様変更への追従が安定版のリリース間隔より
 # 速く、403 の直接原因になった client 周りの修正も nightly に先に入るため
 # (https://github.com/yt-dlp/yt-dlp/pull/17462)
+#
+# bgutil は pip のプラグインと /opt のトークン生成スクリプトのメジャーバージョンが違うと
+# ダウンロードがエラーになるため、必ず同じ BGUTIL_VERSION を使う
+ARG BGUTIL_VERSION=2.0.2
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     python3 \
@@ -24,11 +28,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     ca-certificates \
     unzip \
-    && pip3 install --break-system-packages --upgrade --pre 'yt-dlp[default]' bgutil-ytdlp-pot-provider \
+    && pip3 install --break-system-packages --upgrade --pre 'yt-dlp[default]' "bgutil-ytdlp-pot-provider==${BGUTIL_VERSION}" \
     && curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh \
-    && curl -fsSL https://github.com/Brainicism/bgutil-ytdlp-pot-provider/archive/refs/tags/1.3.1.tar.gz \
+    && curl -fsSL https://github.com/Brainicism/bgutil-ytdlp-pot-provider/archive/refs/tags/${BGUTIL_VERSION}.tar.gz \
         | tar xz -C /opt \
-    && mv /opt/bgutil-ytdlp-pot-provider-1.3.1 /opt/bgutil-ytdlp-pot-provider \
+    && mv "/opt/bgutil-ytdlp-pot-provider-${BGUTIL_VERSION}" /opt/bgutil-ytdlp-pot-provider \
     && (cd /opt/bgutil-ytdlp-pot-provider/server && npm ci && npx tsc) \
     && apt-get purge -y curl unzip \
     && apt-get autoremove -y \
