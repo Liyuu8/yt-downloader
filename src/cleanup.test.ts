@@ -39,7 +39,10 @@ describe('downloadVideo の中間ファイル掃除', () => {
 
     first.stdout.emit(
       'data',
-      Buffer.from('[download] Destination: /downloads/video.f299.mp4\n'),
+      Buffer.from(
+        '[info] abc: Downloading 1 format(s): 299+140\n' +
+          '[download] Destination: /downloads/video.f299.mp4\n',
+      ),
     );
     first.emit('close', 1);
     await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(2));
@@ -52,5 +55,44 @@ describe('downloadVideo の中間ファイル掃除', () => {
 
     expect(unlinkMock).toHaveBeenCalledWith('/downloads/video.f299.mp4');
     expect(unlinkMock).not.toHaveBeenCalledWith('/downloads/video.mp4');
+  });
+
+  it('タイトルが .f123 で終わる完成版は削除しない', async () => {
+    unlinkMock.mockClear();
+    spawnMock.mockReset();
+    const proc = createProcess();
+    spawnMock.mockReturnValueOnce(proc);
+    const { downloadVideo } = await import('./downloader.js');
+
+    const promise = downloadVideo({
+      url: 'https://www.youtube.com/playlist?list=PL123',
+      outputDir: '/downloads',
+      quality: '1080',
+      audioOnly: false,
+      hasFfmpeg: true,
+      playlist: true,
+      saveDescription: false,
+      saveComments: false,
+      onProgress: () => {},
+    });
+
+    proc.stdout.emit(
+      'data',
+      Buffer.from(
+        [
+          '[info] a: Downloading 1 format(s): 299+140',
+          '[download] Destination: /downloads/1 - Episode.f123.f299.mp4',
+          '[Merger] Merging formats into "/downloads/1 - Episode.f123.mp4"',
+          '[info] b: Downloading 1 format(s): 18',
+          '[download] Destination: /downloads/2 - Other.f18.mp4',
+        ].join('\n'),
+      ),
+    );
+    proc.emit('close', 0);
+    await promise;
+
+    expect(unlinkMock.mock.calls).toEqual([
+      ['/downloads/1 - Episode.f123.f299.mp4'],
+    ]);
   });
 });

@@ -9,6 +9,7 @@ import {
   type DownloadOptions,
 } from './utils.js';
 import {
+  isIntermediateFile,
   removeCancelledFiles,
   removeIncompletePartFiles,
   removeLeftoverIntermediateFiles,
@@ -301,6 +302,7 @@ export const formatDuration = (seconds: number): string => {
 export type YtDlpLineEvent =
   | { type: 'videoSwitch'; currentVideo: number; totalVideos: number }
   | { type: 'destination'; file: string }
+  | { type: 'formats'; mergeFormatIds: string[] }
   | { type: 'merged'; file: string }
   | { type: 'infoJson'; file: string }
   | { type: 'progress'; percent: number };
@@ -318,6 +320,20 @@ export const parseYtDlpLine = (line: string): YtDlpLineEvent[] => {
       type: 'videoSwitch',
       currentVideo: parseInt(videoMatch[1], 10),
       totalVideos: parseInt(videoMatch[2], 10),
+    });
+  }
+
+  // 結合するフォーマット ID を捕捉（単一フォーマットは中間ファイルを作らない）
+  const formatsMatch = line.match(
+    /\[info\] .+: Downloading \d+ format\(s\): (.+)/,
+  );
+  if (formatsMatch) {
+    events.push({
+      type: 'formats',
+      mergeFormatIds: formatsMatch[1]
+        .split(', ')
+        .filter((spec) => spec.includes('+'))
+        .flatMap((spec) => spec.trim().split('+')),
     });
   }
 
@@ -381,7 +397,7 @@ export interface DownloadResult {
 const runYtDlpDownload = (
   options: DownloadOptions,
   playerClient: string | undefined,
-  downloadTargets: Set<string>,
+  intermediateFiles: Set<string>,
 ): Promise<DownloadResult> => {
   return new Promise((resolve, reject) => {
     const {
@@ -484,6 +500,8 @@ const runYtDlpDownload = (
     let currentVideo = 0;
     let totalVideos = 0;
     const infoJsonFiles: string[] = [];
+    const downloadTargets = new Set<string>();
+    let mergeFormatIds: string[] = [];
 
     const reportProgress = (percent: number, title?: string): void => {
       if (onProgress) {
@@ -529,6 +547,9 @@ const runYtDlpDownload = (
             case 'destination': {
               outputFile = event.file;
               downloadTargets.add(outputFile);
+              if (isIntermediateFile(outputFile, mergeFormatIds)) {
+                intermediateFiles.add(outputFile);
+              }
               const title = path
                 .basename(outputFile, path.extname(outputFile))
                 .replace(/^\d+ - /, '');
@@ -542,6 +563,10 @@ const runYtDlpDownload = (
               }
               break;
             }
+
+            case 'formats':
+              mergeFormatIds = event.mergeFormatIds;
+              break;
 
             case 'merged':
               outputFile = event.file;
@@ -639,18 +664,14 @@ const runYtDlpDownload = (
 export const downloadVideo = async (
   options: DownloadOptions,
 ): Promise<DownloadResult> => {
-  // 再試行をまたいで書き出し先を記録し、最後に残った中間ファイルを掃除する
-  const downloadTargets = new Set<string>();
-  let outputFile: string | undefined;
+  // 再試行をまたいで中間ファイルを記録し、最後に残ったものを掃除する
+  const intermediateFiles = new Set<string>();
 
   try {
-    const result = await withPlayerClientFallback((playerClient) =>
-      runYtDlpDownload(options, playerClient, downloadTargets),
+    return await withPlayerClientFallback((playerClient) =>
+      runYtDlpDownload(options, playerClient, intermediateFiles),
     );
-    outputFile = result.outputFile;
-
-    return result;
   } finally {
-    await removeLeftoverIntermediateFiles(downloadTargets, outputFile);
+    await removeLeftoverIntermediateFiles(intermediateFiles);
   }
 };

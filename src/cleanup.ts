@@ -1,11 +1,17 @@
 import { readdir, unlink } from 'fs/promises';
 import path from 'path';
 
-// yt-dlp が結合前に書き出すフォーマット別のファイル名（例: title.f299.mp4, title.f140-3.m4a）
-const INTERMEDIATE_FILE_PATTERN = /\.f\d+(-\w+)?\.\w+$/;
+/** file が、結合対象フォーマット（mergeFormatIds）の中間ファイル
+ * （例: title.f299.mp4）かどうかを判定する。タイトル自体が .f123 で終わる完成版を
+ * 消さないよう、ファイル名の形だけでは判定しない */
+export const isIntermediateFile = (
+  file: string,
+  mergeFormatIds: string[],
+): boolean => {
+  const stem = file.slice(0, -path.extname(file).length);
 
-export const isIntermediateFile = (file: string): boolean =>
-  INTERMEDIATE_FILE_PATTERN.test(file);
+  return mergeFormatIds.some((id) => stem.endsWith(`.f${id}`));
+};
 
 const removeIfExists = async (file: string): Promise<void> => {
   try {
@@ -54,15 +60,12 @@ export const removeIncompletePartFiles = (targets: string[]): Promise<void> =>
     (entry, base) => entry === `${base}.part` || entry === `${base}.ytdl`,
   );
 
-/** 全試行の終了後に残ったフォーマット別ファイルを削除する。再試行で別のフォーマットが
+/** 全試行の終了後に残った中間ファイルを削除する。再試行で別のフォーマットが
  * 選ばれると yt-dlp は以前の試行のファイルを消さないため、ここで片付ける */
 export const removeLeftoverIntermediateFiles = async (
   files: Iterable<string>,
-  outputFile?: string,
 ): Promise<void> => {
   for (const file of files) {
-    if (file !== outputFile && isIntermediateFile(file)) {
-      await removeIfExists(file);
-    }
+    await removeIfExists(file);
   }
 };
