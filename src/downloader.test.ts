@@ -505,7 +505,7 @@ describe('downloadVideo', () => {
       .fn()
       .mockResolvedValue([
         'video.f137.mp4.part',
-        'video.f137.mp4', // 別ジョブの完成済みファイル。誤って消してはいけない
+        'video.f137.mp4', // 完了済みの映像。再試行で再利用できるので、この時点では消さない
       ]);
     vi.doMock('fs/promises', () => ({
       readFile: vi.fn(),
@@ -531,6 +531,9 @@ describe('downloadVideo', () => {
 
     await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(2));
 
+    expect(unlinkMock).toHaveBeenCalledWith('/downloads/video.f137.mp4.part');
+    expect(unlinkMock).not.toHaveBeenCalledWith('/downloads/video.f137.mp4');
+
     second.stdout.emit(
       'data',
       Buffer.from('[download] Destination: /downloads/video.mp4\n'),
@@ -538,9 +541,6 @@ describe('downloadVideo', () => {
     second.emit('close', 0);
 
     await promise;
-
-    expect(unlinkMock).toHaveBeenCalledWith('/downloads/video.f137.mp4.part');
-    expect(unlinkMock).not.toHaveBeenCalledWith('/downloads/video.f137.mp4');
   });
 
   it('retries even on a non-403 failure, since error text varies too much to match narrowly', async () => {
