@@ -1,5 +1,5 @@
 import { spawn } from 'child_process';
-import { readFile, writeFile, unlink, readdir } from 'fs/promises';
+import { readFile, writeFile, unlink } from 'fs/promises';
 import path from 'path';
 import chalk from 'chalk';
 import cliProgress from 'cli-progress';
@@ -8,6 +8,11 @@ import {
   getYtDlpBaseArgs,
   type DownloadOptions,
 } from './utils.js';
+import {
+  removeCancelledFiles,
+  removeIncompletePartFiles,
+  removeLeftoverIntermediateFiles,
+} from './cleanup.js';
 
 interface VideoInfo {
   title: string;
@@ -335,7 +340,10 @@ export const parseYtDlpLine = (line: string): YtDlpLineEvent[] => {
     /\[download\] (.+) has already been downloaded/,
   );
   if (alreadyDownloadedMatch) {
-    events.push({ type: 'destination', file: alreadyDownloadedMatch[1].trim() });
+    events.push({
+      type: 'destination',
+      file: alreadyDownloadedMatch[1].trim(),
+    });
   }
 
   // メタデータJSON（概要欄・コメント含む）の出力先を捕捉
@@ -373,6 +381,7 @@ export interface DownloadResult {
 const runYtDlpDownload = (
   options: DownloadOptions,
   playerClient: string | undefined,
+  downloadTargets: Set<string>,
 ): Promise<DownloadResult> => {
   return new Promise((resolve, reject) => {
     const {
@@ -475,7 +484,6 @@ const runYtDlpDownload = (
     let currentVideo = 0;
     let totalVideos = 0;
     const infoJsonFiles: string[] = [];
-    const downloadTargets = new Set<string>();
 
     const reportProgress = (percent: number, title?: string): void => {
       if (onProgress) {
@@ -556,73 +564,6 @@ const runYtDlpDownload = (
       stderr += data.toString();
     });
 
-    /** キャンセル時、途中まで書き出された動画・info.json 等をディレクトリごとに掃除する */
-    const cleanupPartialFiles = async (): Promise<void> => {
-      const dirs = new Set<string>();
-      const bases = new Set<string>();
-      for (const target of [...downloadTargets, ...infoJsonFiles]) {
-        dirs.add(path.dirname(target));
-        bases.add(path.basename(target));
-      }
-
-      for (const dir of dirs) {
-        let entries: string[];
-        try {
-          entries = await readdir(dir);
-        } catch {
-          continue;
-        }
-
-        for (const entry of entries) {
-          const isMatch = [...bases].some(
-            (base) => entry === base || entry.startsWith(`${base}.`),
-          );
-          if (!isMatch) continue;
-
-          try {
-            await unlink(path.join(dir, entry));
-          } catch {
-            // 既に存在しない場合は無視
-          }
-        }
-      }
-    };
-
-    /** 403 等での失敗後、android クライアントへのフォールバック再試行前に、直前の
-     * 試行が残した未完成の .part ファイルだけを掃除する。個別フォーマットが既に
-     * 完了して確定ファイル名にリネーム済みの場合はそれを誤って消さないよう、
-     * .part / .ytdl の未完成マーカーが付いたものだけを対象にする */
-    const cleanupIncompletePartFiles = async (): Promise<void> => {
-      const dirs = new Set<string>();
-      const bases = new Set<string>();
-      for (const target of [...downloadTargets, ...infoJsonFiles]) {
-        dirs.add(path.dirname(target));
-        bases.add(path.basename(target));
-      }
-
-      for (const dir of dirs) {
-        let entries: string[];
-        try {
-          entries = await readdir(dir);
-        } catch {
-          continue;
-        }
-
-        for (const entry of entries) {
-          const isIncomplete = [...bases].some(
-            (base) => entry === `${base}.part` || entry === `${base}.ytdl`,
-          );
-          if (!isIncomplete) continue;
-
-          try {
-            await unlink(path.join(dir, entry));
-          } catch {
-            // 既に存在しない場合は無視
-          }
-        }
-      }
-    };
-
     proc.on('close', (code) => {
       signal?.removeEventListener('abort', onAbort);
 
@@ -632,7 +573,10 @@ const runYtDlpDownload = (
       }
 
       if (cancelled) {
-        void cleanupPartialFiles().finally(() => {
+        void removeCancelledFiles([
+          ...downloadTargets,
+          ...infoJsonFiles,
+        ]).finally(() => {
           reject(new DownloadCancelledError());
         });
 
@@ -640,7 +584,10 @@ const runYtDlpDownload = (
       }
 
       if (code !== 0) {
-        void cleanupIncompletePartFiles().finally(() => {
+        void removeIncompletePartFiles([
+          ...downloadTargets,
+          ...infoJsonFiles,
+        ]).finally(() => {
           reject(new Error(`ダウンロードに失敗しました:\n${stderr}`));
         });
 
@@ -689,9 +636,21 @@ const runYtDlpDownload = (
   });
 };
 
-export const downloadVideo = (
+export const downloadVideo = async (
   options: DownloadOptions,
-): Promise<DownloadResult> =>
-  withPlayerClientFallback((playerClient) =>
-    runYtDlpDownload(options, playerClient),
-  );
+): Promise<DownloadResult> => {
+  // 再試行をまたいで書き出し先を記録し、最後に残った中間ファイルを掃除する
+  const downloadTargets = new Set<string>();
+  let outputFile: string | undefined;
+
+  try {
+    const result = await withPlayerClientFallback((playerClient) =>
+      runYtDlpDownload(options, playerClient, downloadTargets),
+    );
+    outputFile = result.outputFile;
+
+    return result;
+  } finally {
+    await removeLeftoverIntermediateFiles(downloadTargets, outputFile);
+  }
+};
